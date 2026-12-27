@@ -308,7 +308,7 @@ export async function openTab(page: Page, name: Tab): Promise<void> {
 
 /** 做一個會先問一次的動作，按「確定」或「取消」，回傳問了什麼。 */
 export async function asked(page: Page, action: () => Promise<void>, choice: '確定' | '取消' = '確定'): Promise<string> {
-  const question = page.waitForEvent('dialog').then(async (dialog) => {
+  const question = page.waitForEvent('dialog', { timeout: 10_000 }).then(async (dialog) => {
     const text = dialog.message();
     await (choice === '確定' ? dialog.accept() : dialog.dismiss());
     return text;
@@ -366,7 +366,8 @@ export async function openReport(page: Page, text: string): Promise<Locator> {
 }
 
 export async function addAdmin(page: Page, email: string, note = ''): Promise<void> {
-  await page.getByLabel('Email', { exact: true }).fill(email);
-  await page.getByLabel('備註').fill(note);
+  // 意見回饋的分頁也有 Email 與備註，只找現在看得到的。
+  await page.getByLabel('Email', { exact: true }).filter({ visible: true }).fill(email);
+  await page.getByLabel('備註', { exact: true }).filter({ visible: true }).fill(note);
   await page.getByRole('button', { name: '新增管理員' }).click();
 }

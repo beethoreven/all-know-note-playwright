@@ -102,7 +102,7 @@ test('登入狀態無效或不是管理員時，收起管理後台', { tag: '@WE
 test('慢回來的舊 401 不會清掉新的登入', { tag: '@WEB-19' }, async ({ page, context, akn }) => {
   await page.goto(akn.site.url);
   await signIn(page, ADMIN);
-  await expect(consoleLink(page)).toBeVisible();
+  await expect(page.getByText(ADMIN), '後端已經確認過這次登入').toBeVisible();
   await akn.sql('DELETE FROM admin_sessions');
   await akn.forget();
 
