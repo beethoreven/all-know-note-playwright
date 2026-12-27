@@ -139,9 +139,9 @@ window.google = { accounts: { id: {
 } } };
 `;
 
-function swap(text: string, pattern: RegExp, to: string): string {
-  if (!pattern.test(text)) throw new Error(`網站改過了，找不到要換成本機位址的地方：${pattern}`);
-  return text.replace(pattern, () => to);
+function swap(text: string, from: string, to: string): string {
+  if (!text.includes(from)) throw new Error(`網站改過了，找不到要換成本機位址的地方：${from}`);
+  return text.replaceAll(from, () => to);
 }
 
 /** 網站的靜態檔。原本的檔案不動，送出去時才把後端的網址和 Google 登入換成本機的。 */
@@ -181,15 +181,24 @@ export class Site {
     return name && file.startsWith(WEB_DIR + sep) && existsSync(file) && statSync(file).isFile() ? readFileSync(file) : null;
   }
 
+  /**
+   * 網站設定的正式後端。頁面的安全設定只換掉一模一樣的這個網址，其他一個字都不動：
+   * 設定檔和安全設定寫的不是同一個後端時，測試會跟正式的網站一樣連不上。
+   */
+  get #backend(): string {
+    const found = /apiBase: "([^"]+)"/.exec(this.original('js/config.js')?.toString('utf8') ?? '');
+    if (!found) throw new Error('網站改過了，js/config.js 裡找不到 apiBase');
+    return new URL(found[1]).origin;
+  }
+
   #read(name: string): Buffer | string | null {
     if (name === FAKE_GOOGLE) return FAKE_GOOGLE_SCRIPT;
     if (name in this.files) return this.files[name];
     const content = this.original(name);
     if (content === null) return null;
-    const backend = /https:\/\/[\w.-]+\.onrender\.com/g;
-    if (name === 'js/config.js') return `${swap(content.toString('utf8'), backend, this.relay.origin)}\nObject.assign(window.AKN_CONFIG, ${JSON.stringify(this.config)});\n`;
-    if (name === 'index.html' || name === 'admin.html') return swap(content.toString('utf8'), backend, this.relay.origin);
-    if (name === 'js/home.js') return swap(content.toString('utf8'), /"https:\/\/accounts\.google\.com\/gsi\/client"/, `"${BASE}${FAKE_GOOGLE}"`);
+    if (name === 'js/config.js') return `${swap(content.toString('utf8'), this.#backend, this.relay.origin)}\nObject.assign(window.AKN_CONFIG, ${JSON.stringify(this.config)});\n`;
+    if (name === 'index.html' || name === 'admin.html') return swap(content.toString('utf8'), this.#backend, this.relay.origin);
+    if (name === 'js/home.js') return swap(content.toString('utf8'), '"https://accounts.google.com/gsi/client"', `"${BASE}${FAKE_GOOGLE}"`);
     return content;
   }
 
