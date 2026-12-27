@@ -1,0 +1,158 @@
+import { ADMIN, OUTSIDER, SECOND, consoleLink, expect, googleButton, kept, signIn, test } from './app.ts';
+import { FAKE_GOOGLE } from './service.ts';
+
+test('不是管理員的帳號登入，沒有任何作用', { tag: '@WEB-14' }, async ({ page, akn }) => {
+  await page.goto(akn.site.url);
+  await signIn(page, OUTSIDER);
+  await expect(page.getByText('已登入。這個帳號不是管理員，網站上沒有其他功能。')).toBeVisible();
+  await expect(consoleLink(page)).toBeHidden();
+  expect(await kept(page)).toEqual([]);
+
+  await page.reload();
+  await expect(googleButton(page)).toBeVisible();
+  await expect(consoleLink(page)).toBeHidden();
+});
+
+test('管理員登入後出現管理後台', { tag: '@WEB-15' }, async ({ page, akn }) => {
+  await page.goto(akn.site.url);
+  await expect(consoleLink(page)).toBeHidden();
+  await signIn(page, ADMIN);
+  await expect(consoleLink(page)).toBeVisible();
+  await expect(page.getByText(ADMIN)).toBeVisible();
+  await expect(googleButton(page)).toBeHidden();
+});
+
+test('重新整理、關掉分頁、重開瀏覽器，都還是登入狀態', { tag: '@WEB-16' }, async ({ playwright, akn, launchOptions }, testInfo) => {
+  // 真的關掉整個瀏覽器，再用同一份瀏覽器資料打開。
+  const open = () => playwright.chromium.launchPersistentContext(testInfo.outputPath('browser'), launchOptions);
+  const first = await open();
+  let page = first.pages()[0];
+  await page.goto(akn.site.url);
+  await signIn(page, ADMIN);
+  await expect(consoleLink(page)).toBeVisible();
+
+  await page.reload();
+  await expect(page.getByText(ADMIN)).toBeVisible();
+  await expect(googleButton(page)).toBeHidden();
+
+  const another = await first.newPage();
+  await page.close();
+  await another.goto(akn.site.url);
+  await expect(another.getByText(ADMIN)).toBeVisible();
+  await expect(googleButton(another)).toBeHidden();
+  await first.close();
+
+  const second = await open();
+  page = second.pages()[0];
+  await page.goto(akn.site.url);
+  await expect(page.getByText(ADMIN)).toBeVisible();
+  await expect(googleButton(page)).toBeHidden();
+  await consoleLink(page).click();
+  await expect(page.getByRole('heading', { name: '字體清單' })).toBeVisible();
+  await second.close();
+});
+
+test('有登入狀態時不等後端就顯示管理後台，連不上也不登出', { tag: '@WEB-17' }, async ({ page, akn }) => {
+  await page.goto(akn.site.url);
+  await signIn(page, ADMIN);
+  await expect(consoleLink(page)).toBeVisible();
+
+  akn.relay.rule = () => 'hang';
+  await page.reload();
+  await expect(consoleLink(page)).toBeVisible();
+  await expect(googleButton(page)).toBeHidden();
+
+  akn.relay.rule = () => undefined;
+  akn.offline();
+  const failed = page.waitForEvent('requestfailed', (request) => request.url().startsWith(akn.relay.origin));
+  await page.reload();
+  await failed;
+  await expect(consoleLink(page)).toBeVisible();
+  await expect(googleButton(page)).toBeHidden();
+
+  akn.online();
+  await consoleLink(page).click();
+  await expect(page.getByRole('heading', { name: '字體清單' })).toBeVisible();
+});
+
+test('登入狀態無效或不是管理員時，收起管理後台', { tag: '@WEB-18' }, async ({ page, akn, visitor }) => {
+  await page.goto(akn.site.url);
+  await signIn(page, ADMIN);
+  await expect(consoleLink(page)).toBeVisible();
+  await akn.sql('DELETE FROM admin_sessions');
+  await akn.forget();
+  await page.reload();
+  await expect(googleButton(page)).toBeVisible();
+  await expect(consoleLink(page)).toBeHidden();
+  expect(await kept(page), '401 清掉登入狀態').toEqual([]);
+
+  await (await akn.admin()).do('POST', '/admins', { email: SECOND });
+  const other = await visitor();
+  await other.goto(akn.site.url);
+  await signIn(other, SECOND);
+  await expect(consoleLink(other)).toBeVisible();
+  await akn.sql('DELETE FROM admins');
+  await akn.forget();
+  await other.reload();
+  await expect(googleButton(other)).toBeVisible();
+  await expect(consoleLink(other)).toBeHidden();
+  expect(await kept(other), '403 不清掉登入狀態').toHaveLength(1);
+});
+
+test('慢回來的舊 401 不會清掉新的登入', { tag: '@WEB-19' }, async ({ page, context, akn }) => {
+  await page.goto(akn.site.url);
+  await signIn(page, ADMIN);
+  await expect(consoleLink(page)).toBeVisible();
+  await akn.sql('DELETE FROM admin_sessions');
+  await akn.forget();
+
+  // 只擋分頁一。在中繼站擋的話，兩個分頁問的是同一個網址，瀏覽器會讓分頁二排在後面等。
+  let release!: () => void;
+  const released = new Promise<void>((done) => { release = done; });
+  await page.route('**/api/admin/me', async (route) => { await released; await route.continue(); });
+  await page.reload();
+  await expect(consoleLink(page)).toBeVisible();
+
+  const second = await context.newPage();
+  await second.goto(akn.site.url);
+  await signIn(second, ADMIN);
+  await expect(second.getByText(ADMIN)).toBeVisible();
+
+  release();
+  await expect(googleButton(page), '分頁一收到 401').toBeVisible();
+  await second.reload();
+  await expect(second.getByText(ADMIN)).toBeVisible();
+  await expect(googleButton(second)).toBeHidden();
+});
+
+test('後端一直不回應：最多等 75 秒', { tag: '@WEB-20' }, async ({ page, akn }) => {
+  await page.clock.install();
+  await page.goto(akn.site.url);
+  akn.relay.rule = () => 'hang';
+  await signIn(page, ADMIN);
+  const waiting = page.getByText('後端可能正在喚醒');
+  const gaveUp = page.getByText('連不上後端（可能正在喚醒，請等一下再試）');
+  await expect(waiting).toBeVisible();
+  await page.clock.runFor(70_000);
+  await expect(waiting).toBeVisible();
+  await expect(gaveUp).toBeHidden();
+  await page.clock.runFor(6_000);
+  await expect(gaveUp).toBeVisible();
+});
+
+test('沒有用戶端 ID 時不載入 Google 登入', { tag: '@WEB-21' }, async ({ page, akn }) => {
+  akn.site.config = { googleClientId: '' };
+  await page.goto(akn.site.url, { waitUntil: 'networkidle' });
+  await expect(page.getByRole('heading', { name: '你的筆記只在你手上' })).toBeVisible();
+  await expect(googleButton(page)).toBeHidden();
+  expect(akn.site.googleLoads).toBe(0);
+});
+
+test('Google 登入元件載入失敗時說明，其他內容照常', { tag: '@WEB-22' }, async ({ page, akn }) => {
+  akn.site.rule = ({ url }) => (url.includes(FAKE_GOOGLE) ? 'drop' : undefined);
+  await page.goto(akn.site.url);
+  await expect(page.getByText('無法載入 Google 登入元件（不影響瀏覽網站）。')).toBeVisible();
+  await expect(page.getByRole('heading', { name: '你的筆記只在你手上' })).toBeVisible();
+  await page.getByRole('button', { name: '使用者條款' }).click();
+  await expect(page.getByRole('heading', { name: '一、本 App 是什麼' })).toBeVisible();
+});
