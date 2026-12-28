@@ -5,6 +5,21 @@ import { MB, MEI, asked, chooseFile, edit, enterConsole, expect, font, fontFile,
 const pending = (page: Page) => page.getByText('草稿有未發布的修改');
 const publish = (page: Page) => asked(page, () => page.getByRole('button', { name: '發布', exact: true }).click());
 const uploads = (akn: Akn) => akn.relay.seen.filter((request) => request.method === 'POST' && request.url.endsWith('/file'));
+const publishes = (akn: Akn) => akn.relay.seen.filter((request) => request.method === 'POST' && request.url.endsWith('/fonts/publish'));
+/** 名稱最多 40 個字，這個會被拒絕。 */
+const TOO_LONG = '字'.repeat(41);
+
+const reloaded = (page: Page) => page.waitForResponse((reply) => reply.url().endsWith('/api/admin/fonts') && reply.request().method() === 'GET');
+
+/** 改一個地方，等它存好、清單用新的資料重畫。 */
+async function change(page: Page, action: () => Promise<unknown>): Promise<void> {
+  const stored = page.waitForResponse((reply) => reply.request().method() === 'PATCH');
+  const redrawn = reloaded(page);
+  await action();
+  expect((await stored).status()).toBe(200);
+  await (await redrawn).finished();
+  await settle(page);
+}
 
 test('字體的欄位與檔案大小', { tag: '@ADM-15' }, async ({ page, akn }) => {
   const admin = await akn.admin();
@@ -36,6 +51,8 @@ test('修改先存成草稿，發布後 App 才拿到；沒發布的修改會標
   await expect(page.getByText('已發布版本')).toBeVisible();
   const before = (await phone.checked()).fonts;
   await expect(page.getByText(`目前發布：${before.version}`)).toBeVisible();
+  const [[at]] = await akn.sql("SELECT to_char(max(published_at) AT TIME ZONE 'Asia/Taipei', 'YYYY-MM-DD HH24:MI') FROM font_releases");
+  await expect(page.getByText('目前發布：'), '發布的台北時間').toContainText(`${at} GMT+8`);
   await expect(pending(page)).toBeHidden();
 
   await edit(font(page, 1).name, '新名稱');
@@ -174,27 +191,131 @@ test('別的儲存完成，不會清掉正在打的字', { tag: '@ADM-23' }, asy
   await font(page, 1).name.fill('甲的新名稱');
   await font(page, 2).statement.click();
   await page.keyboard.type('打到一半');
-  const redrawn = page.waitForResponse((reply) => reply.url().endsWith('/api/admin/fonts') && reply.request().method() === 'GET');
+  const redrawn = reloaded(page);
   release();
   await (await redrawn).finished();
   await settle(page);
   await expect(font(page, 2).statement).toBeFocused();
   await page.keyboard.type('，接著打完');
   await expect(font(page, 2).statement).toHaveValue('打到一半，接著打完');
+  expect(akn.relay.seen.filter((request) => request.method === 'PATCH').map((request) => request.url), '打到一半的不會先存').toEqual([expect.stringMatching(/\/fonts\/1$/)]);
   await font(page, 2).statement.press('Tab');
   await expect.poll(async () => (await admin.fonts()).map((f) => [f.name, f.attribution])).toEqual([['甲的新名稱', ''], ['乙字體', '打到一半，接著打完']]);
+});
 
+test('正在打字的欄位自己被拒絕，離開之後畫面照樣換成新的', { tag: '@ADM-23' }, async ({ page, akn }) => {
+  const admin = await akn.admin();
+  for (const name of ['甲字體', '乙字體', '丙字體']) await admin.font(name);
+  await enterConsole(page, akn);
+  await admin.do('PATCH', '/fonts/3', { name: '丙的新名稱' });
+  const release = hold(akn.relay, (method) => method === 'PATCH');
+  await font(page, 1).name.fill('甲的新名稱');
+  await font(page, 2).name.fill(TOO_LONG);
+  const redrawn = reloaded(page);
+  release();
+  await (await redrawn).finished();
+  await settle(page);
+  await expect(font(page, 3).name, '還在打字，先不換').toHaveValue('丙字體');
+  await font(page, 2).name.press('Tab');
+  await expect(page.getByText('字體名稱要是 1～40 個字')).toBeVisible();
+  await expect(font(page, 3).name, '離開之後換成新的').toHaveValue('丙的新名稱');
+  await expect(font(page, 2).name).toHaveValue(TOO_LONG);
+  await expect(font(page, 2).name, '標出來').toHaveAttribute('aria-invalid', 'true');
+});
+
+test('還在存的修改，別的儲存完成後也還在', { tag: '@ADM-23' }, async ({ page, akn }) => {
+  const admin = await akn.admin();
+  for (const name of ['甲字體', '乙字體', '丙字體']) await admin.font(name);
+  await enterConsole(page, akn);
+  const first = hold(akn.relay, (method, url) => method === 'PATCH' && url.endsWith('/fonts/1'));
+  await edit(font(page, 1).name, '甲的新名稱');
+  await edit(font(page, 2).name, '乙的新名稱');
+  await font(page, 3).disabled.check();
+  const second = hold(akn.relay, (method, url) => method === 'PATCH' && url.endsWith('/fonts/2'));
+  await change(page, async () => first());
+  await expect(font(page, 2).name, '還在存').toHaveValue('乙的新名稱');
+  await expect(font(page, 3).disabled, '還在存').toBeChecked();
+  second();
+  await expect.poll(async () => (await admin.fonts()).map((f) => [f.name, f.disabled])).toEqual([['甲的新名稱', false], ['乙的新名稱', false], ['丙字體', true]]);
+});
+
+test('被拒絕的文字留著，用紅框標出來，改對了才不標', { tag: '@ADM-23' }, async ({ page, akn }) => {
+  const admin = await akn.admin();
+  for (const name of ['甲字體', '乙字體']) await admin.font(name);
+  await enterConsole(page, akn);
+  const { name } = font(page, 1);
+  const red = () => name.evaluate((field) => { const [r, g, b] = getComputedStyle(field).borderTopColor.match(/\d+/g)!.map(Number); return r > g + b; });
+  await expect.poll(red, '還沒改').toBe(false);
+  await edit(name, TOO_LONG);
+  await expect(page.getByText('字體名稱要是 1～40 個字')).toBeVisible();
+  await expect.poll(red, '標出來').toBe(true);
+  await change(page, () => edit(font(page, 2).name, '乙的新名稱'));
+  await expect(name, '別的存好之後').toHaveValue(TOO_LONG);
+  await expect.poll(red, '別的存好之後還標著').toBe(true);
+  await change(page, () => edit(name, '甲的新名稱'));
+  await expect(name).toHaveValue('甲的新名稱');
+  await expect.poll(red, '改對了').toBe(false);
+  expect((await admin.fonts()).map((f) => f.name)).toEqual(['甲的新名稱', '乙的新名稱']);
+});
+
+test('斷線時沒有存成功的文字會標出來，再離開一次就重試', { tag: '@ADM-23' }, async ({ page, akn }) => {
+  const admin = await akn.admin();
+  await admin.font('甲字體');
+  await enterConsole(page, akn);
+  const { name } = font(page, 1);
+  akn.offline();
+  await edit(name, '甲的新名稱');
+  await expect(page.getByText('連不上後端')).toBeVisible();
+  await expect(name).toHaveValue('甲的新名稱');
+  await expect(name, '標出來').toHaveAttribute('aria-invalid', 'true');
+
+  akn.online();
+  await name.click();
+  await change(page, () => name.press('Tab'));
+  await expect(name).toHaveValue('甲的新名稱');
+  await expect(name, '存好了').not.toHaveAttribute('aria-invalid', 'true');
+  expect((await admin.fonts())[0].name).toBe('甲的新名稱');
+});
+
+test('「新增字體」還沒送出的內容，別的儲存完成後還在', { tag: '@ADM-23' }, async ({ page, akn }) => {
+  await (await akn.admin()).font('甲字體');
+  await enterConsole(page, akn);
   const form = newFont(page);
   await form.name.fill('新增到一半');
+  await form.sort.fill('7');
+  await form.licensed.check();
   await form.statement.fill('還沒送出的說明');
-  await edit(font(page, 1).sort, '5');
-  await expect.poll(async () => (await admin.fonts()).find((f) => f.id === 1).sort).toBe(5);
-  await settle(page);
+  await change(page, () => edit(font(page, 1).sort, '5'));
   await expect(form.name).toHaveValue('新增到一半');
+  await expect(form.sort).toHaveValue('7');
+  await expect(form.licensed).toBeChecked();
   await expect(form.statement).toHaveValue('還沒送出的說明');
+
+  const release = hold(akn.relay, (method, url) => method === 'POST' && url.endsWith('/fonts'));
   await form.add.click();
-  await expect(font(page, 3).name).toHaveValue('新增到一半');
+  await edit(form.name, '接著要新增的');
+  release();
+  await expect(font(page, 2).name).toHaveValue('新增到一半');
+  await expect(font(page, 2).licensed).toBeChecked();
+  await expect(form.name, '送出之後才打的還在').toHaveValue('接著要新增的');
+  await expect(form.statement, '送出的清掉').toHaveValue('');
+  await expect(form.licensed, '送出的清掉').not.toBeChecked();
 });
+
+for (const [what, box] of [['有授權', 'licensed'], ['停用', 'disabled']] as const) {
+  test(`勾選「${what}」沒有存成功時，回到實際存著的樣子`, { tag: '@ADM-55' }, async ({ page, akn }) => {
+    const admin = await akn.admin();
+    await admin.font('甲字體');
+    const before = await admin.fonts();
+    await enterConsole(page, akn);
+    akn.offline();
+    await font(page, 1)[box].click();
+    await expect(page.getByText('連不上後端')).toBeVisible();
+    await expect(font(page, 1)[box]).not.toBeChecked();
+    akn.online();
+    expect(await admin.fonts()).toEqual(before);
+  });
+}
 
 test('「有授權」只是標示；說明照原樣給 App', { tag: '@ADM-24' }, async ({ page, akn }) => {
   await enterConsole(page, akn);
@@ -252,19 +373,53 @@ test('改了欄位馬上發布，發布的是剛才改的內容', { tag: '@ADM-4
   expect((await phone.checked()).fonts.content.fonts[0].name).toBe('新名稱');
 });
 
-test('剛才的修改沒有存成功，就不發布', { tag: '@ADM-47' }, async ({ page, akn }) => {
-  await (await akn.admin()).fontWithFile('舊名稱');
+test('新增之後馬上發布，新增做完才發布', { tag: '@ADM-47' }, async ({ page, akn }) => {
+  await (await akn.admin()).fontWithFile('甲字體');
+  await enterConsole(page, akn);
+  const release = hold(akn.relay, (method, url) => method === 'POST' && url.endsWith('/fonts'));
+  await newFont(page).name.fill('剛新增的');
+  await newFont(page).add.click();
+  await publish(page);
+  await settle(page);
+  expect(publishes(akn), '新增還沒做完，先不發布').toEqual([]);
+  release();
+  await expect.poll(() => publishes(akn).map((request) => request.status), '新增做完就發布').toEqual([200]);
+  await expect(font(page, 2).name).toHaveValue('剛新增的');
+});
+
+test('刪除之後馬上發布，發布的內容沒有剛才刪除的', { tag: '@ADM-47' }, async ({ page, akn }) => {
+  const admin = await akn.admin();
+  await admin.fontWithFile('留著的');
+  await admin.fontWithFile('要刪掉的');
   const phone = await akn.phone(MEI);
   await enterConsole(page, akn);
-  const release = hold(akn.relay, (method) => method === 'PATCH');
-  await font(page, 1).name.fill('字'.repeat(41));
+  const release = hold(akn.relay, (method) => method === 'DELETE');
+  await asked(page, () => font(page, 2).remove.click());
   await publish(page);
   await settle(page);
   release();
-  await expect(page.getByText(/字體名稱要是 1～40 個字.*沒有發布/)).toBeVisible();
-  await settle(page);
-  expect((await phone.checked()).fonts).toEqual({ status: 'none' });
+  await expect.poll(() => publishes(akn).map((request) => request.status), '發布了').toEqual([200]);
+  expect((await phone.checked()).fonts.content.fonts.map((f: any) => f.name)).toEqual(['留著的']);
 });
+
+for (const { what, act } of [
+  { what: '修改', act: async (page: Page) => { await font(page, 1).name.fill(TOO_LONG); } },
+  { what: '新增', act: async (page: Page) => { await newFont(page).name.fill(TOO_LONG); await newFont(page).add.click(); } },
+]) {
+  test(`剛才的${what}沒有存成功，就不發布`, { tag: '@ADM-47' }, async ({ page, akn }) => {
+    await (await akn.admin()).fontWithFile('舊名稱');
+    const phone = await akn.phone(MEI);
+    await enterConsole(page, akn);
+    const release = hold(akn.relay, (method, url) => (method === 'PATCH' || method === 'POST') && /\/fonts(\/1)?$/.test(url));
+    await act(page);
+    await publish(page);
+    await settle(page);
+    release();
+    await expect(page.getByText(/字體名稱要是 1～40 個字.*沒有發布/)).toBeVisible();
+    await settle(page);
+    expect((await phone.checked()).fonts).toEqual({ status: 'none' });
+  });
+}
 
 test('同一個欄位很快改兩次，留下後面那一次', { tag: '@ADM-48' }, async ({ page, akn }) => {
   const admin = await akn.admin();

@@ -258,11 +258,18 @@ test('每個欄位都有名稱', { tag: '@ADM-13' }, async ({ page, akn }) => {
 
 test('窄的螢幕不用左右捲動，每一欄都看得到', { tag: '@ADM-13' }, async ({ page, akn }) => {
   const admin = await akn.admin();
-  const address = `${'very-long-name-'.repeat(3)}x@example.com`;
+  // 中間沒有可以換行的地方。
+  const address = `${'verylongname'.repeat(4)}@example.com`;
+  const link = `https://example.com/${'x'.repeat(200)}`;
   await admin.do('POST', '/admins', { email: address, note: '備註'.repeat(30) });
-  await (await akn.phone(MEI)).sent({ description: `沒有空白的長字串${'x'.repeat(200)}`, device_model: 'Model-'.repeat(12) });
-  await enterConsole(page, akn);
+  await (await akn.admin(address)).do('PUT', '/app-config', { announcement: '週末維護' });
+  await admin.font('字'.repeat(40), { attribution: link });
+  await (await akn.phone(address)).sent({ description: `沒有空白的長字串 ${link}`, device_model: 'Model-'.repeat(12) });
+  await enterConsole(page, akn, address);
   const wants: [Tab, string[]][] = [
+    ['App 版本', [address]],
+    ['系統', []],
+    ['字體', []],
     ['意見回饋', ['提供建議', '新的', '沒有空白的長字串', 'App 1.3.0', 'Model-', 'GMT+8']],
     ['管理員', [address, '備註備註', '移除', '環境變數設定']],
     ['操作紀錄', [ADMIN, '新增管理員', address, '成功', 'GMT+8']],
@@ -272,10 +279,11 @@ test('窄的螢幕不用左右捲動，每一欄都看得到', { tag: '@ADM-13' 
     for (const [name, texts] of wants) {
       await openTab(page, name);
       for (const text of texts) await expect(page.getByRole('main').getByText(text).filter({ visible: true }).first(), `${width}：${name}的「${text}」`).toBeVisible();
+      if (name === '意見回饋') await expect(await openReport(page, '沒有空白的長字串')).toContainText(address);
       const wide = await page.evaluate(() => [document.documentElement, ...document.querySelectorAll('main, main *')]
         .filter((e) => e.scrollWidth > e.clientWidth + 1 && e.clientWidth > 0 && (e === document.documentElement || ['auto', 'scroll'].includes(getComputedStyle(e).overflowX)))
         .map((e) => `${e.tagName}.${e.className} ${e.scrollWidth} > ${e.clientWidth}`));
-      expect(wide, `${width}：${name}要左右捲動的地方`).toEqual([]);
+      expect.soft(wide, `${width}：${name}要左右捲動的地方`).toEqual([]);
     }
   }
 });

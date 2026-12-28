@@ -46,7 +46,7 @@ npm run report
 | 環境變數 | 說明 |
 |---|---|
 | `WORKERS` | 同時跑幾個，預設 4 |
-| `WEB_DIR`、`BACKEND_DIR` | 改測別的位置的網站與後端，預設是同一層的那兩個資料夾 |
+| `WEB_DIR`、`BACKEND_DIR` | 改測別的位置的網站與後端，預設是同一層的那兩個資料夾；`tools/break_check.mjs` 也照這兩個 |
 
 ---
 
@@ -68,4 +68,4 @@ npm run report
 ```
 
 - Run one group with `npm test -- tests/fonts.spec.ts`, or one case with `npm test -- -g "@ADM-20"`. Failures are never retried.
-- `WORKERS` sets how many run at once (default 4). `WEB_DIR` and `BACKEND_DIR` point the tests at other copies of the site and the backend.
+- `WORKERS` sets how many run at once (default 4). `WEB_DIR` and `BACKEND_DIR` point the tests, and `tools/break_check.mjs`, at other copies of the site and the backend.
