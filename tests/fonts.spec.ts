@@ -238,3 +238,57 @@ test('排序只收整數', { tag: '@ADM-43' }, async ({ page, akn }) => {
   await newFont(page).add.click();
   await expect.poll(async () => (await admin.fonts()).map((f) => [f.name, f.sort])).toContainEqual(['新的字體', 0]);
 });
+
+test('改了欄位馬上發布，發布的是剛才改的內容', { tag: '@ADM-47' }, async ({ page, akn }) => {
+  await (await akn.admin()).fontWithFile('舊名稱');
+  const phone = await akn.phone(MEI);
+  await enterConsole(page, akn);
+  const release = hold(akn.relay, (method) => method === 'PATCH');
+  await font(page, 1).name.fill('新名稱');
+  await publish(page);
+  await settle(page);
+  release();
+  await expect(page.getByText('已發布版本')).toBeVisible();
+  expect((await phone.checked()).fonts.content.fonts[0].name).toBe('新名稱');
+});
+
+test('剛才的修改沒有存成功，就不發布', { tag: '@ADM-47' }, async ({ page, akn }) => {
+  await (await akn.admin()).fontWithFile('舊名稱');
+  const phone = await akn.phone(MEI);
+  await enterConsole(page, akn);
+  const release = hold(akn.relay, (method) => method === 'PATCH');
+  await font(page, 1).name.fill('字'.repeat(41));
+  await publish(page);
+  await settle(page);
+  release();
+  await expect(page.getByText(/字體名稱要是 1～40 個字.*沒有發布/)).toBeVisible();
+  await settle(page);
+  expect((await phone.checked()).fonts).toEqual({ status: 'none' });
+});
+
+test('同一個欄位很快改兩次，留下後面那一次', { tag: '@ADM-48' }, async ({ page, akn }) => {
+  const admin = await akn.admin();
+  await admin.font('甲字體');
+  await enterConsole(page, akn);
+  const release = hold(akn.relay, (method) => method === 'PATCH');
+  await edit(font(page, 1).name, '第一次改的');
+  await edit(font(page, 1).name, '第二次改的');
+  await settle(page);
+  release();
+  await expect.poll(() => akn.relay.seen.filter((request) => request.method === 'PATCH' && request.status).length, '兩次都處理完').toBe(2);
+  expect((await admin.fonts())[0].name).toBe('第二次改的');
+});
+
+test('新增字體還在處理時再按一次，不會多一個', { tag: '@ADM-46' }, async ({ page, akn }) => {
+  await enterConsole(page, akn);
+  const release = hold(akn.relay, (method, url) => method === 'POST' && url.endsWith('/fonts'));
+  const form = newFont(page);
+  await form.name.fill('新的字體');
+  await form.add.click();
+  await form.add.click({ force: true }); // 處理中可能按不下去，照樣按
+  await settle(page);
+  release();
+  await expect(page.getByText('已新增')).toBeVisible();
+  await expect(font(page, 1).name).toHaveValue('新的字體');
+  expect((await (await akn.admin()).fonts()).map((f) => f.name)).toEqual(['新的字體']);
+});

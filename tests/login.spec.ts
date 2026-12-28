@@ -1,4 +1,4 @@
-import { ADMIN, OUTSIDER, SECOND, consoleLink, expect, googleButton, kept, signIn, test } from './app.ts';
+import { ADMIN, EXPIRED, OUTSIDER, SECOND, consoleLink, expect, googleButton, kept, signIn, test } from './app.ts';
 import { FAKE_GOOGLE } from './service.ts';
 
 test('不是管理員的帳號登入，沒有任何作用', { tag: '@WEB-14' }, async ({ page, akn }) => {
@@ -156,3 +156,26 @@ test('Google 登入元件載入失敗時說明，其他內容照常', { tag: '@W
   await page.getByRole('button', { name: '使用者條款' }).click();
   await expect(page.getByRole('heading', { name: '一、本 App 是什麼' })).toBeVisible();
 });
+
+for (const { how, email, why, offline } of [
+  { how: '不是管理員', email: OUTSIDER, why: '這個帳號不是管理員', offline: false },
+  { how: '憑證無效', email: EXPIRED, why: 'Google 憑證無效', offline: false },
+  { how: '連不上後端', email: ADMIN, why: '連不上後端', offline: true },
+]) {
+  test(`登入沒有成功，不影響另一個分頁的登入狀態：${how}`, { tag: '@WEB-26' }, async ({ page, context, akn }) => {
+    await page.goto(akn.site.url);
+    await expect(googleButton(page)).toBeVisible();
+    const second = await context.newPage();
+    await second.goto(akn.site.url);
+    await signIn(second, ADMIN);
+    await expect(second.getByText(ADMIN)).toBeVisible();
+
+    if (offline) akn.offline();
+    await signIn(page, email);
+    await expect(page.getByText(why)).toBeVisible();
+    akn.online();
+    await second.reload();
+    await expect(second.getByText(ADMIN)).toBeVisible();
+    await expect(googleButton(second)).toBeHidden();
+  });
+}

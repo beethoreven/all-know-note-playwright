@@ -300,3 +300,14 @@ test('快取沒有跟著更新時要說明，重新載入後 App 拿到新的', 
   await expect(page.getByText('已重新載入')).toBeVisible();
   expect(await phone.checked()).toMatchObject({ announcement: '週末維護', fonts: { status: 'updated' } });
 });
+
+test('按下登出就馬上不是登入狀態，不等後端', { tag: '@ADM-50' }, async ({ page, akn }) => {
+  await page.clock.install();
+  await enterConsole(page, akn);
+  akn.relay.rule = ({ url }) => (url.endsWith('/api/admin/logout') ? 'hang' : undefined);
+  await page.getByRole('button', { name: '登出', exact: true }).click();
+  expect(await kept(page), '按下去的那一刻').toEqual([]);
+  await page.clock.runFor(10_000);
+  await expect(home(page)).toBeVisible();
+  await expect(googleButton(page)).toBeVisible();
+});

@@ -12,6 +12,8 @@ export const ADMIN = 'admin@example.com';
 export const SECOND = 'second@example.com';
 /** 不是管理員的人。 */
 export const OUTSIDER = 'someone@example.com';
+/** Google 的憑證已經過期的人。 */
+export const EXPIRED = 'expired-login@example.com';
 /** 用 App 的兩個人。 */
 export const MEI = 'mei@example.com';
 export const LIN = 'lin@example.com';
@@ -110,6 +112,12 @@ export class Akn {
   async close(): Promise<void> { for (const context of this.#contexts) await context.dispose(); }
 
   // ------------------------------------------------------------ 後端的狀況
+
+  /** 下一個確認管理員身分的請求，查完資料庫、還沒回答之前先停住。 */
+  async pause(): Promise<{ reached: () => Promise<void>; resume: () => Promise<void> }> {
+    await this.backend.ask({ do: 'pause' });
+    return { reached: async () => { await this.backend.ask({ do: 'paused' }); }, resume: async () => { await this.backend.ask({ do: 'resume' }); } };
+  }
 
   /** 後端連不上：瀏覽器連過去就斷線。 */
   offline(): void { this.relay.target = null; }

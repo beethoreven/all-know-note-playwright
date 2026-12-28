@@ -1,5 +1,5 @@
 import { gzipSync } from 'node:zlib';
-import { LIN, MEI, asked, enterConsole, expect, logBundle, openReport, openTab, opened, row, test } from './app.ts';
+import { LIN, MEI, SECOND, asked, enterConsole, expect, logBundle, openReport, openTab, opened, row, test } from './app.ts';
 
 const DAY = 86_400_000;
 const daysAgo = (days: number) => new Date(Date.now() - days * DAY).toISOString();
@@ -158,4 +158,60 @@ test('最長保留 90 天', { tag: '@API-30' }, async ({ akn }) => {
   await akn.stored({ description: '92 天前', received_at: daysAgo(92) });
   await (await akn.phone(LIN)).sent({ description: '今天的' });
   expect(await left(), '有人送出之後').toEqual(['89 天前', '今天的'].sort());
+});
+
+test('刪掉最後一頁的最後一則，回到還有資料的那一頁', { tag: '@ADM-49' }, async ({ page, akn }) => {
+  await akn.sql(`INSERT INTO feedback (id, received_at, email, kind, description, device_time, install_id, app_version, build_number, device_model, os_version, snapshot)
+                 SELECT gen_random_uuid(), now() - n * interval '1 minute', %s, 'suggestion', '第 ' || n || ' 則', 'x', 'x', '1.2.0', '1', '某支手機', 'x', '{}' FROM generate_series(1, 51) n`, [LIN]);
+  await enterConsole(page, akn);
+  await openTab(page, '意見回饋');
+  await page.getByRole('button', { name: '下一頁' }).click();
+  await openReport(page, '第 51 則');
+  await asked(page, () => opened(page).getByRole('button', { name: '刪除' }).click());
+  await expect(page.getByText('共 50 則')).toBeVisible();
+  await expect(page.getByText('沒有意見回饋')).toBeHidden();
+  await expect(row(page, '第 50 則')).toBeVisible();
+  await expect(page.getByRole('row').filter({ has: page.getByRole('cell') })).toHaveCount(50);
+});
+
+test('記錄檔裡有大到寫不出來的數字，也打得開、刪得掉', { tag: '@ADM-29' }, async ({ page, akn }) => {
+  await akn.stored({ description: '數字太大的記錄檔', attachment: gzipSync('{"logs": [{"t": "12:00:01", "c": "sync", "n": 1e400}]}') });
+  await enterConsole(page, akn);
+  await openTab(page, '意見回饋');
+  const report = await openReport(page, '數字太大的記錄檔');
+  await asked(page, () => report.getByRole('button', { name: '刪除' }).click());
+  await expect(page.getByText('沒有意見回饋')).toBeVisible();
+});
+
+test('別人剛改過的狀態與備註不會被蓋掉', { tag: '@ADM-45' }, async ({ page, akn, visitor }) => {
+  const { id } = await (await akn.phone(MEI)).sent({ description: '要處理的' });
+  const admin = await akn.admin();
+  await admin.do('POST', '/admins', { email: SECOND });
+  const theirs = await visitor();
+  await enterConsole(page, akn);
+  await enterConsole(theirs, akn, SECOND);
+  const open = async () => {
+    for (const each of [page, theirs]) await openTab(each, '意見回饋');
+    return [await openReport(page, '要處理的'), await openReport(theirs, '要處理的')];
+  };
+  const now = () => admin.do('GET', `/feedback/${id}`);
+
+  let [mine, other] = await open();
+  await other.getByRole('combobox').selectOption('已處理');
+  await other.getByRole('button', { name: '儲存' }).click();
+  await expect(row(theirs, '要處理的')).toContainText('已處理');
+  await mine.getByRole('textbox').fill('回信了');
+  await mine.getByRole('button', { name: '儲存' }).click();
+  await expect(page.getByText('已儲存')).toBeVisible();
+  expect(await now(), '各改各的').toMatchObject({ status: 'done', admin_note: '回信了' });
+
+  [mine, other] = await open();
+  await other.getByRole('textbox').fill('他說已經好了');
+  await other.getByRole('button', { name: '儲存' }).click();
+  await expect.poll(async () => (await now()).admin_note).toBe('他說已經好了');
+  await mine.getByRole('textbox').fill('再問一次');
+  await mine.getByRole('button', { name: '儲存' }).click();
+  await expect(page.getByText(/備註.*沒有儲存/)).toBeVisible();
+  await expect(mine.getByRole('textbox')).toHaveValue('再問一次');
+  expect((await now()).admin_note, '改到同一個').toBe('他說已經好了');
 });

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { ADMIN, LIN, MEI, OUTSIDER, enterConsole, expect, googleCredential, googleId, openReport, openTab, test } from './app.ts';
+import { ADMIN, LIN, MEI, OUTSIDER, SECOND, enterConsole, expect, googleCredential, googleId, openReport, openTab, report, test, type Admin } from './app.ts';
 
 const V1 = '/all-know-note/api/v1';
 const CONSOLE = '/all-know-note/api/admin';
@@ -217,3 +217,31 @@ test('字體的排序不是整數，或超過 9 位數，回 400', { tag: '@API-
   expect((await admin.fonts()).map((f) => [f.name, f.sort])).toEqual([['甲字體', 3]]);
   for (const sort of [999_999_999, -999_999_999]) await admin.do('PATCH', `/fonts/${id}`, { sort });
 });
+
+test('快照裡有 JSON 寫不出來的數字，回 400', { tag: '@API-59' }, async ({ akn }) => {
+  const phone = await akn.phone(MEI);
+  for (const number of ['NaN', 'Infinity', '-Infinity', '1e400']) {
+    const data = Buffer.from(JSON.stringify(report({ snapshot: { free: 'NUMBER' } })).replace('"NUMBER"', number));
+    expect.soft((await phone.api.post(`${V1}/feedback`, { data, headers: { 'Content-Type': 'application/json' } })).status(), number).toBe(400);
+  }
+  expect(await akn.sql('SELECT count(*) FROM feedback')).toEqual([[0]]);
+});
+
+for (const { how, end } of [
+  { how: '移除管理員', end: (first: Admin) => first.do('DELETE', `/admins/${SECOND}`) },
+  { how: '登出', end: (_first: Admin, second: Admin) => second.do('POST', '/logout') },
+  { how: '登出所有裝置', end: (_first: Admin, second: Admin) => second.do('POST', '/logout-all') },
+]) {
+  test(`還在處理中的請求，不會讓作廢的登入狀態繼續能用：${how}`, { tag: '@API-58' }, async ({ akn }) => {
+    const first = await akn.admin();
+    await first.do('POST', '/admins', { email: SECOND });
+    const second = await akn.admin(SECOND);
+    const check = await akn.pause();
+    const early = second.call('GET', '/me');
+    await check.reached();
+    await end(first, second);
+    await check.resume();
+    await early;
+    expect((await second.call('GET', '/me')).status()).toBe(401);
+  });
+}

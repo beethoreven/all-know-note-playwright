@@ -17,8 +17,12 @@
     {"do": "files"}                              假的 GitHub 上現在有哪些檔案
     {"do": "release", "version": "2.0.1"}        App 最新的 Release，並讓後端查一次
     {"do": "sql", "text": "...", "values": []}   直接對測試的資料庫執行
+    {"do": "pause"}                              下一個確認管理員身分的請求，查完資料庫之後先停住
+    {"do": "paused"}                             等到它真的停住了才回答
+    {"do": "resume"}                             讓它往下做
 
-假的 Google 登入：憑證寫成 "tok:<帳號編號>:<Email>" 就當作那個帳號，其他一律無效。
+假的 Google 登入：憑證寫成 "tok:<帳號編號>:<Email>" 就當作那個帳號，其他一律無效；Email 用 expired- 開頭的
+當作過期的憑證。
 """
 
 from __future__ import annotations
@@ -181,6 +185,8 @@ def fake_google(token, client_id):
     if not client_id or not isinstance(token, str) or not token.startswith("tok:"):
         return None
     _, sub, email = token.split(":", 2)
+    if email.startswith("expired-"):
+        return None
     return {"sub": sub, "email": email.lower().strip(), "iat": None}
 
 
@@ -219,12 +225,14 @@ class Backend:
         self.db, self.github_release, self.latest_release, self.routes = db, github_release, latest_release, routes
         self.settings = config.get()
         self.github = GitHub()
+        self.stopped, self.go = threading.Event(), threading.Event()
         self.app = Counted(root)
         self.port = serve(self.app)
 
     # ── 指令 ──
 
     def reset(self) -> dict:
+        self.resume()
         self.github.gate.set()
         self.app.wait()
         self.github.clear()
@@ -284,6 +292,30 @@ class Backend:
         self.latest_release.reset()
         self.latest_release.refresh_now()
 
+    # ── 讓一個請求停在確認身分的那一步 ──
+
+    def pause(self) -> None:
+        admins = self.auth.admin.admins
+        self.stopped.clear()
+        self.go.clear()
+
+        def stop_once(cur, email):
+            answer = type(admins).is_admin(admins, cur, email)
+            vars(admins).pop("is_admin", None)  # 只停這一個
+            self.stopped.set()
+            self.go.wait(30)
+            return answer
+
+        admins.is_admin = stop_once
+
+    def paused(self) -> None:
+        if not self.stopped.wait(20):
+            raise RuntimeError("沒有請求停在確認身分那一步")
+
+    def resume(self) -> None:
+        vars(self.auth.admin.admins).pop("is_admin", None)
+        self.go.set()
+
     def query(self, text: str, values: list) -> list:
         with psycopg.connect(f"{SERVER}/{DATABASE}", autocommit=True) as conn:
             cur = conn.execute(text, values or None)
@@ -301,6 +333,12 @@ class Backend:
                 self.set_cache(command.get("loaded"), command.get("works"))
             case "forget":
                 self.auth.admin.forget_all()
+            case "pause":
+                self.pause()
+            case "paused":
+                self.paused()
+            case "resume":
+                self.resume()
             case "github":
                 self.set_github(command["mode"])
             case "files":
