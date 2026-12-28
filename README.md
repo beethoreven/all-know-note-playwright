@@ -14,6 +14,9 @@
 | `service/serve.py` | 用後端的原始碼開一份拋棄式的後端，附假的 Google 登入與假的 GitHub |
 | `database.ts` | 測試前打開本機的 Postgres，測完關掉（本來就開著的不動） |
 | `build.ts` | 記下測的是哪一版 |
+| `test_plan.md` | 測試計畫：規格的每一條用什麼確認、每個案例的步驟和預期結果 |
+| `tools/test_report.mjs` | 測完之後執行 `node tools/test_report.mjs`，把每一條規格和結果對在一起，寫成 `test_report.md` |
+| `tools/break_check.mjs` | 故意弄壞程式的複本，確認案例抓得到 |
 
 ### 測試碰不到真正的資料
 
@@ -55,6 +58,7 @@ npm run report
 
 - Every test gets an emptied backend with its own local database. The backend only sees test settings (never a `.env`), the site's files are served locally with the backend's address swapped, Google sign-in and GitHub are faked, and both the browser and the backend can only reach `127.0.0.1`.
 - Requirements: Node.js 26 and macOS, plus `all-know-note-web`, `router-backend` (with its `.venv` and PostgreSQL 18) and `all-know-note-app` next to this folder.
+- `test_plan.md` (in Chinese) lists how each requirement is checked. After a run, `node tools/test_report.mjs` writes `test_report.md`, which matches every requirement with its result; `tools/break_check.mjs` breaks a copy of the code on purpose to confirm the tests notice.
 
 ```bash
 npm ci
