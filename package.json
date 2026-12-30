@@ -1,6 +1,6 @@
 {
   "name": "all-know-note-playwright",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "private": true,
   "description": "全知筆記的端對端測試：網站與管理後台的畫面操作，以及後端的 API",
   "type": "module",

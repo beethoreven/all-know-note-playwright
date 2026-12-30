@@ -8,9 +8,9 @@
 
 | 位置 | 內容 |
 |---|---|
-| `tests/*.spec.ts` | 案例，一個檔案一組：首頁、條款、登入、連線、後台共通、字體、App 版本、意見回饋、管理員、紀錄與系統、API |
+| `tests/*.spec.ts` | 案例，一個檔案一組：首頁、條款、登入、連線、看雲端的筆記、後台共通、字體、App 版本、意見回饋、管理員、紀錄與系統、API |
 | `tests/app.ts` | 每個案例一份全新的後端，以及使用者在網站、後台、手機上做得到的動作 |
-| `tests/service.ts` | 測試的舞台：後端的行程、網站的靜態檔、瀏覽器與後端中間的中繼站 |
+| `tests/service.ts` | 測試的舞台：後端的行程、網站的靜態檔、瀏覽器與後端中間的中繼站、假的 Google 雲端硬碟 |
 | `service/serve.py` | 用後端的原始碼開一份拋棄式的後端，附假的 Google 登入與假的 GitHub |
 | `database.ts` | 測試前打開本機的 Postgres，測完關掉（本來就開著的不動） |
 | `build.ts` | 記下測的是哪一版 |
@@ -22,7 +22,7 @@
 
 - 後端只用測試的設定值，不讀 `.env`；資料庫是這次專用的，每個案例開始前清空，跑完就刪掉。
 - 網站是原本的檔案，送出去時才把後端的網址換成本機的。
-- Google 登入與 GitHub 換成本機的假服務，帳號都是 `@example.com`。
+- Google 登入、Google 雲端硬碟與 GitHub 換成本機的假服務，帳號都是 `@example.com`。假的雲端硬碟只回答讀取，並記下每一個請求。
 - 瀏覽器查不到任何網域的位址，只連得到 `127.0.0.1`；案例裡有連到別的網址就算失敗。後端的行程也一樣。
 
 ### 環境需求
@@ -56,7 +56,7 @@ npm run report
 
 [Playwright](https://playwright.dev/) tests that use the all-know-note website, admin console and backend the way a person does: they drive the pages in a real browser, or call the API directly, then check the screen, the answers and what is really in the database. The phone app isn't tested here.
 
-- Every test gets an emptied backend with its own local database. The backend only sees test settings (never a `.env`), the site's files are served locally with the backend's address swapped, Google sign-in and GitHub are faked, and both the browser and the backend can only reach `127.0.0.1`.
+- Every test gets an emptied backend with its own local database. The backend only sees test settings (never a `.env`), the site's files are served locally with the backend's address swapped, Google sign-in, Google Drive and GitHub are faked, and both the browser and the backend can only reach `127.0.0.1`.
 - Requirements: Node.js 26 and macOS, plus `all-know-note-web`, `router-backend` (with its `.venv` and PostgreSQL 18) and `all-know-note-app` next to this folder.
 - `test_plan.md` (in Chinese) lists how each requirement is checked. After a run, `node tools/test_report.mjs` writes `test_report.md`, which matches every requirement with its result; `tools/break_check.mjs` breaks a copy of the code on purpose to confirm the tests notice.
 
